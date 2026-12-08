@@ -5,8 +5,10 @@ const EDITOR_IMPORT_CHANNEL = "dadealbit.zhihu-import.v1";
 function isLocalDadealbitEditor(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "file:" && !url.hostname &&
-      /^Dadealbit Markdown 编辑器(?:-特效版)?\.html$/u.test(decodeURIComponent(url.pathname.split("/").pop()));
+    if (url.protocol !== "file:" || url.hostname) return false;
+    const filename = decodeURIComponent(url.pathname.split("/").pop());
+    return /^Dadealbit Markdown 编辑器(?:-特效版)?\.html$/u.test(filename) ||
+      /^Dadealbit-Markdown-Editor-v\d+\.\d+\.\d+\.html$/.test(filename);
   } catch { return false; }
 }
 
