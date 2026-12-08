@@ -32,31 +32,48 @@
     return cleaned || "未命名文章";
   }
 
-  function getAuthor() {
-    const el = document.querySelector(
+  function getAuthor(scope = document) {
+    const el = scope.querySelector(
       ".AuthorInfo-name .UserLink, .AuthorInfo .UserLink, .Post-Author .UserLink");
     return el ? el.textContent.trim() : "";
   }
 
-  function getDate() {
-    const el = document.querySelector(
+  function getDate(scope = document) {
+    const el = scope.querySelector(
       "time, .ContentItem-time, [itemprop='dateModified'], [itemprop='datePublished'], .Post-Meta time");
     if (!el) return "";
     const text = (el.textContent || el.getAttribute("datetime") || "").trim();
     return text.replace(/^编辑于\s*/, "").replace(/^发布于\s*/, "");
   }
 
-  function getTitle() {
+  function getTitle(author = getAuthor()) {
     const h1 = document.querySelector("h1.Post-Title, .Post-Title");
     if (h1 && h1.textContent.trim()) return h1.textContent.trim();
     const q = document.querySelector(".QuestionHeader-title, h1.QuestionTitle");
     if (q && q.textContent.trim()) {
       const qt = q.textContent.trim();
-      const author = getAuthor();
       return author ? qt + " - " + author + "的回答" : qt;
     }
     const t = document.title.replace(/\s*[-–—]\s*知乎.*$/, "").trim();
     return t || "知乎文章";
+  }
+
+  function pickEditorAnswer() {
+    const id = /^\/question\/\d+\/answer\/(\d+)\/?$/.exec(location.pathname)?.[1];
+    if (!id) return document;
+    const answers = [...document.querySelectorAll(".AnswerItem")];
+    if (!answers.length) return document;
+    const identified = answers.map((answer) => {
+      const known = [answer.getAttribute("data-answer-id")];
+      const permalink = answer.querySelector('meta[itemprop="url"], .ContentItem-time a[href]');
+      if (permalink) known.push(/\/answer\/(\d+)/.exec(permalink.content || permalink.href || "")?.[1]);
+      try { known.push(JSON.parse(answer.getAttribute("data-zop"))?.itemId); } catch { /* Optional metadata. */ }
+      try { known.push(JSON.parse(answer.getAttribute("data-za-extra-module"))?.card?.content?.token); }
+      catch { /* Optional metadata. */ }
+      return { answer, ids: known.filter(Boolean).map(String) };
+    });
+    return identified.find((entry) => entry.ids.includes(id))?.answer ??
+      (identified.length === 1 && !identified[0].ids.length ? identified[0].answer : null);
   }
 
   function imageExtension(url) {
@@ -71,10 +88,25 @@
   }
 
   function imgSrc(img) {
-    return img.getAttribute("data-actualsrc")
-      || img.getAttribute("data-original")
-      || img.getAttribute("data-src")
-      || img.getAttribute("src") || "";
+    const sources = ["data-actualsrc", "data-original", "data-src", "src"]
+      .map((attr) => img.getAttribute(attr)?.trim()).filter(Boolean);
+    const gif = sources.find((source) => /^data:image\/gif;base64,/i.test(source) ||
+      /\.gif(?:[?#]|$)/i.test(source));
+    if (gif) return gif;
+    if (img.getAttribute("alt")?.trim() === "动图封面") {
+      for (const source of sources) {
+        try {
+          const url = new URL(source, location.href);
+          if (url.protocol === "https:" && !url.username && !url.password && !url.port &&
+              url.hostname.endsWith(".zhimg.com") &&
+              /\/v2-[0-9a-f]{32}(?:_[a-z0-9]+)?\.(?:jpe?g|png|webp)$/i.test(url.pathname)) {
+            url.pathname = url.pathname.replace(/\.[^.\/]+$/, ".gif");
+            return url.href;
+          }
+        } catch { /* Invalid image URL. */ }
+      }
+    }
+    return sources[0] || "";
   }
 
   function fixLatex(code) {
@@ -179,13 +211,14 @@
   }
 
   // 提取整页 → 返回 Markdown / HTML(相对路径 + MathJax) / 打印 HTML / 图片清单
-  function extract() {
-    const content = pick();
+  function extract(forEditor = false) {
+    const scope = forEditor ? pickEditorAnswer() : document;
+    const content = scope === document ? pick() : scope?.querySelector(".RichContent-inner, .RichText");
     if (!content) return null;
 
-    const title = getTitle();
-    const author = getAuthor();
-    const date = getDate();
+    const author = getAuthor(scope);
+    const title = getTitle(author);
+    const date = getDate(scope);
     const safeTitle = sanitize(title);
 
     const clone = content.cloneNode(true);
@@ -261,6 +294,26 @@
 
     // ---- Markdown(公式占位符保护, 转换后还原) ----
     const mdClone = clone.cloneNode(true);
+    if (forEditor) {
+      const markers = new Map();
+      const nonce = crypto.randomUUID();
+      for (const [index, image] of images.entries()) {
+        image.marker = "dadealbit-zhihu-image-" + (index + 1) + "-" + nonce;
+        markers.set("assets/" + safeTitle + "/" + image.name, image.marker);
+      }
+      for (const image of mdClone.querySelectorAll("img[data-orig-src]")) {
+        const marker = markers.get(image.getAttribute("src"));
+        if (marker) image.setAttribute("src", marker);
+        image.removeAttribute("onerror");
+      }
+      for (const link of mdClone.querySelectorAll("a[href]")) {
+        try {
+          const url = new URL(link.getAttribute("href"), location.href);
+          if (url.protocol === "https:" || url.protocol === "http:") link.setAttribute("href", url.href);
+          else link.removeAttribute("href");
+        } catch { link.removeAttribute("href"); }
+      }
+    }
     const mathMap = new Map();
     let ph = 0;
     for (const span of mdClone.querySelectorAll("span.ztext-math")) {
@@ -330,6 +383,15 @@
     let mdBody = td.turndown(mdClone);
     for (const [placeholder, latex] of mathMap) {
       mdBody = mdBody.replace(placeholder, latex);
+    }
+
+    if (forEditor) {
+      if (!mdBody.trim()) return null;
+      const fields = { title, author, date, url: location.origin + location.pathname.replace(/\/$/, "") };
+      const metadata = Object.entries(fields).filter(([, value]) => value)
+        .map(([key, value]) => key + ": " + JSON.stringify(value)).join("\n");
+      const heading = title.replace(/[\r\n]+/g, " ").replace(/([\\\[\]*_$\x60])/g, "\\$1");
+      return { ok: true, title, markdown: "---\n" + metadata + "\n---\n\n# " + heading + "\n\n" + mdBody, images };
     }
 
     let yaml = "---\n";
@@ -555,9 +617,8 @@
 
   // 获取本标签页 id(用于只显示本页提取任务的进度)
   let myTabId = null;
-  chrome.runtime.sendMessage({ type: "whoami" })
-    .then((r) => { myTabId = (r && r.tabId != null) ? r.tabId : null; })
-    .catch(() => {});
+  const identity = chrome.runtime.sendMessage({ type: "whoami" }).catch(() => null);
+  identity.then((r) => { myTabId = (r && r.tabId != null) ? r.tabId : null; });
 
   // popup → 当前页提取
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -566,6 +627,23 @@
         .then(sendResponse)
         .catch((e) => sendResponse({ ok: false, error: String(e) }));
       return true;
+    }
+    if (msg.type === "extractForEditor") {
+      if (msg.url !== location.origin + location.pathname.replace(/\/$/, "") ||
+          !/^\/(?:p\/\d+|question\/\d+\/answer\/\d+)\/?$/.test(location.pathname)) {
+        sendResponse({ ok: false, error: "网址已经变化，请重新打开要导入的文章或回答。", needsAttention: true });
+        return false;
+      }
+      try {
+        const data = extract(true);
+        if (data) sendResponse(data);
+        else if (detectCaptcha() || document.querySelector(".SignFlow, .SignFlowHomepage")) {
+          sendResponse({ ok: false, error: "请在知乎标签页完成登录或安全验证，再返回编辑器重试。", needsAttention: true });
+        } else sendResponse({ ok: false, waiting: true });
+      } catch {
+        sendResponse({ ok: false, error: "无法将当前知乎正文转换为 Markdown。请确认页面已完整加载。", needsAttention: true });
+      }
+      return false;
     }
     if (msg.type === "progress") {
       // 只显示本标签页提取任务的进度
@@ -579,7 +657,7 @@
   // 批量模式: 页面加载完成后自动提取并自报 batchDone(由后台关闭标签页)
   (async function autoBatch() {
     injectFloatingButton();
-    if (!isTargetPage()) return;
+    if (!isTargetPage() || (await identity)?.editorImport) return;
     const data = await chrome.storage.session.get(["batchActive", "batchCount"]);
     if (!data.batchActive) return;
     const formats = await chrome.storage.local.get("formats");

@@ -1,6 +1,7 @@
 // Dadealbit 知乎文章提取器 - 后台服务(Manifest V3 Service Worker)
 // 职责: 静默生成 PDF(debugger/printToPDF) → 调度 offscreen 打包 zip → 下载 + 进度/完成通知
 "use strict";
+importScripts("editor-import-common.js", "editor-import-worker.js");
 
 // ---------- 进度广播(所有上下文都能收到: 页面浮窗/弹窗/后台) ----------
 function broadcastProgress(tabId, text, done) {
@@ -200,7 +201,7 @@ async function embedImagesAsDataUrls(fullHtml, images) {
 // ---------- 消息路由 ----------
 async function handleMessage(msg, sender) {
   if (msg.type === "whoami") {
-    return { tabId: sender.tab ? sender.tab.id : null };
+    return { tabId: sender.tab ? sender.tab.id : null, editorImport: editorImportTabs.has(sender.tab?.id) };
   }
 
   if (msg.type === "getMathjax") {
